@@ -44,6 +44,7 @@
                 <div class="h-actions" id="header-actions">
                     <button class="h-btn h-btn-icon" id="btn-dark-mode" onclick="toggleDarkMode()" title="Alternar modo escuro">🌙</button>
                     <div class="h-sep"></div>
+                    <button class="h-btn btn-releases" onclick="showReleasesView()" title="Calendário de lançamentos">🗓️ Lançamentos</button>
                     <button class="h-btn btn-export" onclick="exportarDados()" title="Exportar backup CSV">↓ Exportar</button>
                     <button class="h-btn btn-import" onclick="openImportModal()" title="Importar HQs de CSV/XLSX">↑ Importar</button>
                     <button class="h-btn btn-sync" onclick="recalcularTodasHQs(event)" title="Recalcular edições de TODAS as HQs">↺ Recalcular</button>
@@ -117,6 +118,7 @@
                 <h4>Ações</h4>
                 <div class="mobile-filters">
                     <button class="mobile-filter-btn" onclick="toggleDarkMode();toggleMobileMenu()">🌙 Modo Escuro</button>
+                    <button class="mobile-filter-btn" onclick="showReleasesView();toggleMobileMenu()">🗓️ Lançamentos</button>
                     <button class="mobile-filter-btn" onclick="exportarDados();toggleMobileMenu()">↓ Exportar</button>
                     <button class="mobile-filter-btn" onclick="openImportModal();toggleMobileMenu()">↑ Importar</button>
                     <button class="mobile-filter-btn" onclick="recalcularTodasHQs(event);toggleMobileMenu()">↺ Recalcular</button>
@@ -264,6 +266,21 @@
                             </div>
                         </div>
 
+                        <!-- Calendário de Lançamentos (ComicVine) -->
+                        <div class="release-calendar-box" id="release-calendar-box">
+                            <div class="release-calendar-header">
+                                <span class="issues-title">🗓️ Calendário de Lançamentos</span>
+                                <div class="release-calendar-actions" id="release-calendar-actions">
+                                    <button class="i-btn ib-g btn-sync-inline" id="btn-cv-link" onclick="openComicVineLinkModal()">🔗 Vincular ComicVine</button>
+                                </div>
+                            </div>
+                            <div class="release-calendar-synced" id="release-calendar-synced" style="display:none;"></div>
+                            <div class="release-calendar-list" id="release-calendar-list"></div>
+                            <div class="release-calendar-empty" id="release-calendar-empty" style="display:none;">
+                                <span>🗓️</span><p>Vincule esta série à ComicVine para ver as edições já lançadas e as que ainda vão sair.</p>
+                            </div>
+                        </div>
+
                         <!-- Issues -->
                         <div class="detail-issues detail-issues-inline">
                             <div class="issues-header issues-inline-header">
@@ -281,6 +298,31 @@
                             <div class="empty-issues-inline" id="empty-issues" style="display:none;">
                                 <span>📖</span><p>Nenhuma edição</p>
                             </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RELEASES VIEW (Lançamentos) -->
+            <div id="releases-view" style="display:none;">
+                <div class="releases-page-header">
+                    <h2>🗓️ Calendário de Lançamentos</h2>
+                    <p class="releases-page-sub">Edições já lançadas recentemente e as próximas a sair, das séries vinculadas à ComicVine.</p>
+                </div>
+
+                <div class="releases-columns">
+                    <div class="releases-column">
+                        <h3 class="releases-column-title">🔜 Em Breve</h3>
+                        <div class="releases-list" id="upcoming-releases-list"></div>
+                        <div class="releases-empty" id="upcoming-releases-empty" style="display:none;">
+                            <span>📭</span><p>Nenhum lançamento futuro encontrado. Vincule suas séries à ComicVine e sincronize.</p>
+                        </div>
+                    </div>
+                    <div class="releases-column">
+                        <h3 class="releases-column-title">✅ Lançadas Recentemente</h3>
+                        <div class="releases-list" id="recent-releases-list"></div>
+                        <div class="releases-empty" id="recent-releases-empty" style="display:none;">
+                            <span>📭</span><p>Nenhum lançamento recente encontrado.</p>
                         </div>
                     </div>
                 </div>
@@ -504,10 +546,31 @@
         </div>
     </div>
 
+    <!-- Modal Vincular ComicVine -->
+    <div class="modal" id="comicvine-modal">
+        <div class="modal-overlay" onclick="closeComicVineLinkModal()"></div>
+        <div class="modal-content modal-box modal-small">
+            <div class="modal-header modal-hdr">
+                <span class="modal-title">🔗 Vincular à ComicVine</span>
+                <button class="modal-close" onclick="closeComicVineLinkModal()">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group form-grp">
+                    <label for="cv-search-input">Buscar série</label>
+                    <input type="text" id="cv-search-input" placeholder="Ex: Absolute Batman" onkeyup="if(event.key==='Enter') searchComicVineVolumes()">
+                    <small>💡 Busca por título na ComicVine (funciona para qualquer editora)</small>
+                </div>
+                <button class="m-btn m-btn-save btn-primary" style="width:100%;margin-bottom:.75rem;" onclick="searchComicVineVolumes()">🔍 Buscar</button>
+                <div id="cv-search-results" class="cv-search-results"></div>
+            </div>
+        </div>
+    </div>
+
     <!-- Scroll to top -->
     <button class="scroll-to-top" id="scroll-to-top" onclick="scrollToTop()" title="Voltar ao topo">↑</button>
 
 </div><!-- /.app -->
 <script src="script.js"></script>
+<script src="script-extensions.js"></script>
 </body>
 </html>
