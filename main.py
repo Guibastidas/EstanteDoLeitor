@@ -1142,9 +1142,50 @@ async def sync_releases(series_id: int, db: Session = Depends(get_db)):
             created += 1
 
         db_s.comicvine_synced_at = now
+
+        # Adiciona automaticamente, como "não baixadas" (cinza), as edições que
+        # já foram lançadas (release_date <= hoje) mas que o usuário ainda não
+        # tem na sua lista de edições. Não mexe nas que já existem (baixadas ou não).
+        today = date.today().isoformat()
+        existing_numbers = {
+            n for (n,) in db.query(IssueDB.issue_number)
+            .filter(IssueDB.series_id == series_id).all()
+        }
+        missing_added = 0
+        for cv_issue in all_issues:
+            try:
+                issue_number = int(float(cv_issue.get("issue_number") or 0))
+            except (ValueError, TypeError):
+                continue
+            release_date = normalize_cv_date(cv_issue.get("store_date")) or normalize_cv_date(cv_issue.get("cover_date"))
+            if not release_date or release_date > today:
+                continue  # ainda não lançada
+            if issue_number in existing_numbers:
+                continue  # usuário já tem essa edição na lista
+            db.add(IssueDB(
+                series_id=series_id,
+                issue_number=issue_number,
+                title=cv_issue.get("name"),
+                is_read=False,
+                is_downloaded=False,
+                date_added=now,
+            ))
+            existing_numbers.add(issue_number)
+            missing_added += 1
+
+        # Recalcula total_issues / downloaded_issues com base nos registros reais
+        max_issue = db.query(func.max(IssueDB.issue_number)).filter(
+            IssueDB.series_id == series_id
+        ).scalar() or 0
+        total_real = db.query(func.count(IssueDB.id)).filter(
+            IssueDB.series_id == series_id
+        ).scalar() or 0
+        db_s.total_issues = max(db_s.total_issues or 0, max_issue)
+        db_s.downloaded_issues = total_real
+        db_s.date_updated = now
+
         db.commit()
 
-        today = date.today().isoformat()
         upcoming = db.query(func.count(ReleaseDB.id)).filter(
             ReleaseDB.series_id == series_id, ReleaseDB.release_date >= today
         ).scalar() or 0
@@ -1155,6 +1196,7 @@ async def sync_releases(series_id: int, db: Session = Depends(get_db)):
             "total_synced": created,
             "released": released,
             "upcoming": upcoming,
+            "missing_issues_added": missing_added,
         }
     except HTTPException:
         raise

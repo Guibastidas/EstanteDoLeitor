@@ -1125,6 +1125,11 @@ body.dark-mode .scroll-to-top { color: #000; }
   .issues-grid, .issues-grid-inline { overflow: visible; max-height: unset; flex: unset; }
   .issue-badge, .iss-badge { width: 48px; min-height: 46px; }
 
+  /* Calendário de lançamentos: no mobile a página inteira já rola,
+     então deixamos a caixa crescer normalmente em vez de ter scroll interno */
+  .release-calendar-box { max-height: unset; }
+  .release-calendar-list { overflow-y: visible; }
+
   /* Modal — slide up from bottom */
   .modal { padding: .4rem; align-items: flex-end; }
   .modal-content, .modal-box {
@@ -1202,14 +1207,23 @@ body.dark-mode .scroll-to-top { color: #000; }
   margin-top: 1.25rem; padding: 1rem 1.1rem;
   background: var(--ink-3); border: 1px solid var(--border);
   border-radius: var(--r-lg); transition: background .25s;
+  flex-shrink: 0; /* não deixa a caixa esmagar a seção de Edições logo abaixo */
+  display: flex; flex-direction: column;
+  max-height: 340px; /* limite da caixa inteira; a lista rola dentro disso */
 }
 .release-calendar-header {
   display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; gap: .6rem; margin-bottom: .75rem;
+  flex-wrap: wrap; gap: .6rem; margin-bottom: .75rem; flex-shrink: 0;
 }
 .release-calendar-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
-.release-calendar-synced { font-size: .75rem; color: var(--muted); margin-bottom: .6rem; }
-.release-calendar-list { display: flex; flex-direction: column; gap: .5rem; }
+.release-calendar-synced { font-size: .75rem; color: var(--muted); margin-bottom: .6rem; flex-shrink: 0; }
+.release-calendar-list {
+  display: flex; flex-direction: column; gap: .5rem;
+  overflow-y: auto; min-height: 0; padding-right: .3rem;
+}
+.release-calendar-list::-webkit-scrollbar { width: 5px; }
+.release-calendar-list::-webkit-scrollbar-track { background: transparent; }
+.release-calendar-list::-webkit-scrollbar-thumb { background: var(--dimmed); border-radius: 3px; }
 .release-calendar-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: .4rem; padding: 1.5rem 1rem; color: var(--muted); font-size: .85rem; text-align: center;

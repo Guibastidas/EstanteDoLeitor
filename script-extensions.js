@@ -149,8 +149,19 @@ async function loadSeriesReleaseCalendar(seriesId) {
 async function syncSeriesReleases(seriesId) {
     try {
         const result = await fetchAPI(`/series/${seriesId}/sync-releases`, { method: 'POST' });
-        alert(`✅ Sincronizado! ${result.total_synced} edições (${result.released} lançadas, ${result.upcoming} futuras).`);
-        loadSeriesReleaseCalendar(seriesId);
+        const missing = result.missing_issues_added || 0;
+        const missingMsg = missing > 0
+            ? ` ${missing} edição(ões) que você ainda não tinha foram adicionadas em "Edições" como não baixadas.`
+            : '';
+        alert(`✅ Sincronizado! ${result.total_synced} edições (${result.released} lançadas, ${result.upcoming} futuras).${missingMsg}`);
+        // loadSeriesDetail já recarrega o calendário de lançamentos, a grade de
+        // "Edições" e os contadores da série (total/baixadas), então as novas
+        // edições "não baixadas" criadas pela sincronização aparecem na hora.
+        if (typeof loadSeriesDetail === 'function') {
+            await loadSeriesDetail(seriesId);
+        } else {
+            loadSeriesReleaseCalendar(seriesId);
+        }
     } catch (error) {
         alert(`Erro ao sincronizar: ${error.message}`);
     }
