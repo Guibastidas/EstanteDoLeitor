@@ -549,8 +549,6 @@ async function loadSeriesDetail(seriesId) {
         displayIssues(issues);
         updateUndoButton();
 
-        if (typeof loadSeriesReleaseCalendar === 'function') loadSeriesReleaseCalendar(seriesId);
-
     } catch (error) {
         console.error('❌ Erro ao carregar detalhes:', error);
         alert('Erro ao carregar detalhes da série');
@@ -662,8 +660,6 @@ function goToHome() {
     if (desktopClear) desktopClear.style.display = 'none';
 
     document.getElementById('detail-view').style.display = 'none';
-    const releasesViewEl = document.getElementById('releases-view');
-    if (releasesViewEl) releasesViewEl.style.display = 'none';
     document.getElementById('btn-back').style.display    = 'none';
     document.body.classList.remove('detail-page');
     document.getElementById('home-view').style.display   = 'block';

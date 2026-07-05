@@ -7,8 +7,7 @@ import os
 import io
 import csv
 import json
-import requests
-from datetime import datetime, date
+from datetime import datetime
 from typing import List, Optional
 from contextlib import asynccontextmanager
 
@@ -19,38 +18,6 @@ from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Text, ForeignKey, func, case, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
-
-# ==================== CONFIGURAÇÃO COMICVINE ====================
-# Crie uma chave gratuita em https://comicvine.gamespot.com/api/ e defina
-# a variável de ambiente COMICVINE_API_KEY (no Railway: Settings > Variables).
-
-COMICVINE_API_KEY = os.getenv("COMICVINE_API_KEY")
-COMICVINE_BASE_URL = "https://comicvine.gamespot.com/api"
-COMICVINE_HEADERS = {"User-Agent": "HQManager/1.0 (app pessoal de controle de HQs)"}
-
-
-def comicvine_get(path: str, params: dict) -> dict:
-    if not COMICVINE_API_KEY:
-        raise HTTPException(
-            status_code=400,
-            detail="COMICVINE_API_KEY não configurada. Crie uma chave gratuita em "
-                   "https://comicvine.gamespot.com/api/ e adicione como variável de "
-                   "ambiente COMICVINE_API_KEY."
-        )
-    query = {"api_key": COMICVINE_API_KEY, "format": "json", **params}
-    try:
-        resp = requests.get(f"{COMICVINE_BASE_URL}{path}", params=query, headers=COMICVINE_HEADERS, timeout=15)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.exceptions.RequestException as e:
-        raise HTTPException(status_code=502, detail=f"Erro ao contatar a ComicVine API: {e}")
-
-
-def normalize_cv_date(value: Optional[str]) -> Optional[str]:
-    """ComicVine retorna 'YYYY-MM-DD 00:00:00' -> guardamos só 'YYYY-MM-DD'."""
-    if not value:
-        return None
-    return value.strip()[:10] or None
 
 # ==================== CONFIGURAÇÃO DO BANCO ====================
 
@@ -109,10 +76,7 @@ class SeriesDB(Base):
     tie_in_issues = Column(Integer, default=0)
     year_start = Column(Integer)
     year_end = Column(Integer)
-    comicvine_volume_id = Column(String(50))
-    comicvine_synced_at = Column(String(50))
     issues = relationship("IssueDB", back_populates="series", cascade="all, delete-orphan")
-    releases = relationship("ReleaseDB", back_populates="series", cascade="all, delete-orphan")
 
 
 class IssueDB(Base):
@@ -128,25 +92,6 @@ class IssueDB(Base):
     series = relationship("SeriesDB", back_populates="issues")
 
 
-class ReleaseDB(Base):
-    """
-    Calendário de lançamentos: metadados vindos da ComicVine sobre CADA edição
-    (já publicada ou futura) de uma série vinculada. Independente da tabela
-    'issues' (que controla o que o usuário já baixou/leu), para não afetar
-    as contagens existentes de downloaded/read.
-    """
-    __tablename__ = "releases"
-    id = Column(Integer, primary_key=True, index=True)
-    series_id = Column(Integer, ForeignKey("series.id", ondelete="CASCADE"), nullable=False, index=True)
-    issue_number = Column(Integer, nullable=False)
-    issue_title = Column(String(500))
-    release_date = Column(String(20))  # 'YYYY-MM-DD'
-    comicvine_issue_id = Column(String(50))
-    cover_image_url = Column(Text)
-    date_synced = Column(String(50))
-    series = relationship("SeriesDB", back_populates="releases")
-
-
 # ==================== MIGRATIONS AUTOMÁTICAS ====================
 
 def run_migrations():
@@ -155,8 +100,6 @@ def run_migrations():
         ("series", "saga_editions", "TEXT"),
         ("series", "year_start",    "INTEGER"),
         ("series", "year_end",      "INTEGER"),
-        ("series", "comicvine_volume_id", "VARCHAR(50)"),
-        ("series", "comicvine_synced_at", "VARCHAR(50)"),
     ]
     with engine.connect() as conn:
         for table, column, col_type in migrations:
@@ -224,28 +167,6 @@ class SeriesResponse(BaseModel):
     tie_in_issues: int
     year_start: Optional[int]
     year_end: Optional[int]
-    comicvine_volume_id: Optional[str] = None
-    comicvine_synced_at: Optional[str] = None
-
-    class Config:
-        from_attributes = True
-
-
-class ComicVineLinkRequest(BaseModel):
-    comicvine_volume_id: str
-
-
-class ReleaseResponse(BaseModel):
-    id: int
-    series_id: int
-    series_title: str
-    series_cover_url: Optional[str]
-    issue_number: int
-    issue_title: Optional[str]
-    release_date: Optional[str]
-    cover_image_url: Optional[str]
-    is_released: bool
-    is_owned: bool
 
     class Config:
         from_attributes = True
@@ -370,8 +291,6 @@ def series_to_response(series: SeriesDB, dl: int = None, rd: int = None) -> dict
         "tie_in_issues":    series.tie_in_issues or 0,
         "year_start":       series.year_start,
         "year_end":         series.year_end,
-        "comicvine_volume_id": series.comicvine_volume_id,
-        "comicvine_synced_at": series.comicvine_synced_at,
     }
 
 
@@ -995,279 +914,6 @@ async def delete_issue(series_id: int, issue_id: int, db: Session = Depends(get_
         raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# ==================== COMICVINE / CALENDÁRIO DE LANÇAMENTOS ====================
-
-def release_to_response(r: ReleaseDB, owned_set: set) -> dict:
-    today = date.today().isoformat()
-    return {
-        "id": r.id,
-        "series_id": r.series_id,
-        "series_title": r.series.title if r.series else "",
-        "series_cover_url": r.series.cover_url if r.series else None,
-        "issue_number": r.issue_number,
-        "issue_title": r.issue_title,
-        "release_date": r.release_date,
-        "cover_image_url": r.cover_image_url,
-        "is_released": bool(r.release_date and r.release_date <= today),
-        "is_owned": (r.series_id, r.issue_number) in owned_set,
-    }
-
-
-def get_owned_set(db: Session, series_ids: list) -> set:
-    """Conjunto de (series_id, issue_number) que o usuário já marcou como baixada."""
-    if not series_ids:
-        return set()
-    rows = db.query(IssueDB.series_id, IssueDB.issue_number).filter(
-        IssueDB.series_id.in_(series_ids), IssueDB.is_downloaded == True
-    ).all()
-    return {(r.series_id, r.issue_number) for r in rows}
-
-
-@app.get("/comicvine/search")
-async def comicvine_search(query: str = Query(..., min_length=2)):
-    """Busca séries (volumes) na ComicVine por título, para vincular a uma HQ."""
-    try:
-        data = comicvine_get("/search/", {
-            "query": query,
-            "resources": "volume",
-            "field_list": "id,name,publisher,start_year,count_of_issues,image",
-            "limit": 15,
-        })
-        results = []
-        for v in data.get("results", []):
-            results.append({
-                "comicvine_volume_id": str(v.get("id")),
-                "name": v.get("name"),
-                "publisher": (v.get("publisher") or {}).get("name"),
-                "start_year": v.get("start_year"),
-                "count_of_issues": v.get("count_of_issues"),
-                "image_url": (v.get("image") or {}).get("small_url"),
-            })
-        return {"results": results}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/series/{series_id}/comicvine-link")
-async def comicvine_link(series_id: int, link: ComicVineLinkRequest, db: Session = Depends(get_db)):
-    """Vincula uma série da estante a um volume da ComicVine."""
-    try:
-        db_s = db.query(SeriesDB).filter(SeriesDB.id == series_id).first()
-        if not db_s:
-            raise HTTPException(status_code=404, detail="Série não encontrada")
-        db_s.comicvine_volume_id = link.comicvine_volume_id
-        db.commit()
-        db.refresh(db_s)
-        return series_to_response(db_s)
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.delete("/series/{series_id}/comicvine-link")
-async def comicvine_unlink(series_id: int, db: Session = Depends(get_db)):
-    """Remove o vínculo com a ComicVine (mantém as datas já sincronizadas)."""
-    try:
-        db_s = db.query(SeriesDB).filter(SeriesDB.id == series_id).first()
-        if not db_s:
-            raise HTTPException(status_code=404, detail="Série não encontrada")
-        db_s.comicvine_volume_id = None
-        db.commit()
-        return {"message": "Vínculo removido"}
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/series/{series_id}/sync-releases")
-async def sync_releases(series_id: int, db: Session = Depends(get_db)):
-    """
-    Busca na ComicVine todas as edições (lançadas e futuras) do volume
-    vinculado a esta série e atualiza o calendário de lançamentos local.
-    """
-    try:
-        db_s = db.query(SeriesDB).filter(SeriesDB.id == series_id).first()
-        if not db_s:
-            raise HTTPException(status_code=404, detail="Série não encontrada")
-        if not db_s.comicvine_volume_id:
-            raise HTTPException(status_code=400, detail="Esta série ainda não está vinculada a um volume da ComicVine")
-
-        volume_id = db_s.comicvine_volume_id
-        all_issues = []
-        offset = 0
-        limit = 100
-        max_pages = 10  # segurança: até 1000 edições por série
-
-        for _ in range(max_pages):
-            data = comicvine_get("/issues/", {
-                "filter": f"volume:{volume_id}",
-                "field_list": "id,issue_number,name,store_date,cover_date",
-                "sort": "issue_number:asc",
-                "limit": limit,
-                "offset": offset,
-            })
-            page_results = data.get("results", [])
-            all_issues.extend(page_results)
-            total = data.get("number_of_total_results", 0)
-            offset += limit
-            if offset >= total or not page_results:
-                break
-
-        # Substitui o calendário existente desta série pelos dados frescos
-        db.query(ReleaseDB).filter(ReleaseDB.series_id == series_id).delete()
-
-        now = datetime.now().isoformat()
-        created = 0
-        for cv_issue in all_issues:
-            try:
-                issue_number = int(float(cv_issue.get("issue_number") or 0))
-            except (ValueError, TypeError):
-                continue
-            release_date = normalize_cv_date(cv_issue.get("store_date")) or normalize_cv_date(cv_issue.get("cover_date"))
-            db.add(ReleaseDB(
-                series_id=series_id,
-                issue_number=issue_number,
-                issue_title=cv_issue.get("name"),
-                release_date=release_date,
-                comicvine_issue_id=str(cv_issue.get("id")),
-                date_synced=now,
-            ))
-            created += 1
-
-        db_s.comicvine_synced_at = now
-
-        # Adiciona automaticamente, como "não baixadas" (cinza), as edições que
-        # já foram lançadas (release_date <= hoje) mas que o usuário ainda não
-        # tem na sua lista de edições. Não mexe nas que já existem (baixadas ou não).
-        today = date.today().isoformat()
-        existing_numbers = {
-            n for (n,) in db.query(IssueDB.issue_number)
-            .filter(IssueDB.series_id == series_id).all()
-        }
-        missing_added = 0
-        for cv_issue in all_issues:
-            try:
-                issue_number = int(float(cv_issue.get("issue_number") or 0))
-            except (ValueError, TypeError):
-                continue
-            release_date = normalize_cv_date(cv_issue.get("store_date")) or normalize_cv_date(cv_issue.get("cover_date"))
-            if not release_date or release_date > today:
-                continue  # ainda não lançada
-            if issue_number in existing_numbers:
-                continue  # usuário já tem essa edição na lista
-            db.add(IssueDB(
-                series_id=series_id,
-                issue_number=issue_number,
-                title=cv_issue.get("name"),
-                is_read=False,
-                is_downloaded=False,
-                date_added=now,
-            ))
-            existing_numbers.add(issue_number)
-            missing_added += 1
-
-        # Recalcula total_issues / downloaded_issues com base nos registros reais
-        max_issue = db.query(func.max(IssueDB.issue_number)).filter(
-            IssueDB.series_id == series_id
-        ).scalar() or 0
-        total_real = db.query(func.count(IssueDB.id)).filter(
-            IssueDB.series_id == series_id
-        ).scalar() or 0
-        db_s.total_issues = max(db_s.total_issues or 0, max_issue)
-        db_s.downloaded_issues = total_real
-        db_s.date_updated = now
-
-        db.commit()
-
-        upcoming = db.query(func.count(ReleaseDB.id)).filter(
-            ReleaseDB.series_id == series_id, ReleaseDB.release_date >= today
-        ).scalar() or 0
-        released = created - upcoming
-
-        return {
-            "message": "Sincronização concluída",
-            "total_synced": created,
-            "released": released,
-            "upcoming": upcoming,
-            "missing_issues_added": missing_added,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/series/{series_id}/releases")
-async def get_series_releases(series_id: int, db: Session = Depends(get_db)):
-    """Calendário de lançamentos (passados e futuros) de uma série específica."""
-    try:
-        db_s = db.query(SeriesDB).filter(SeriesDB.id == series_id).first()
-        if not db_s:
-            raise HTTPException(status_code=404, detail="Série não encontrada")
-
-        releases = db.query(ReleaseDB).filter(ReleaseDB.series_id == series_id) \
-            .order_by(ReleaseDB.issue_number.asc()).all()
-        owned_set = get_owned_set(db, [series_id])
-
-        return {
-            "linked": bool(db_s.comicvine_volume_id),
-            "comicvine_volume_id": db_s.comicvine_volume_id,
-            "synced_at": db_s.comicvine_synced_at,
-            "releases": [release_to_response(r, owned_set) for r in releases],
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/releases")
-async def list_all_releases(
-    days_ahead: int = Query(90, ge=1, le=365),
-    days_behind: int = Query(30, ge=1, le=365),
-    db: Session = Depends(get_db)
-):
-    """
-    Calendário de lançamentos global (estilo apps de séries/filmes):
-    o que já saiu recentemente e o que ainda vai sair, de todas as séries vinculadas.
-    """
-    try:
-        from datetime import timedelta
-        today = date.today()
-        min_date = (today - timedelta(days=days_behind)).isoformat()
-        max_date = (today + timedelta(days=days_ahead)).isoformat()
-        today_str = today.isoformat()
-
-        rows = db.query(ReleaseDB).join(SeriesDB, ReleaseDB.series_id == SeriesDB.id).filter(
-            ReleaseDB.release_date.isnot(None),
-            ReleaseDB.release_date >= min_date,
-            ReleaseDB.release_date <= max_date,
-        ).order_by(ReleaseDB.release_date.asc()).all()
-
-        series_ids = list({r.series_id for r in rows})
-        owned_set = get_owned_set(db, series_ids)
-
-        upcoming = []
-        recent = []
-        for r in rows:
-            item = release_to_response(r, owned_set)
-            if r.release_date >= today_str:
-                upcoming.append(item)
-            else:
-                recent.append(item)
-
-        recent.sort(key=lambda x: x["release_date"], reverse=True)
-
-        return {"upcoming": upcoming, "recent_released": recent}
-    except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
