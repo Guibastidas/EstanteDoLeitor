@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Query, Depends, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Text, ForeignKey, func, case, text
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Text, ForeignKey, func, case, text, select
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
 
@@ -45,8 +45,6 @@ try:
         connect_args=connect_args,
         echo=False
     )
-    with engine.connect() as conn:
-        print("✅ Conexão com banco estabelecida com sucesso!")
 except Exception as e:
     print(f"❌ ERRO ao conectar ao banco: {e}")
     raise
@@ -114,13 +112,17 @@ def run_migrations():
                 pass
 
 
-print("📝 Verificando tabelas...")
-try:
+def preparar_banco():
+    """Caminho rápido: se tabelas e colunas já existem, não roda create_all/migrations."""
+    try:
+        with engine.connect() as conn:
+            conn.execute(select(SeriesDB).limit(0))
+            conn.execute(select(IssueDB).limit(0))
+        return
+    except Exception:
+        pass  # banco novo ou desatualizado
     Base.metadata.create_all(bind=engine)
     run_migrations()
-    print("✅ Tabelas e migrations OK!")
-except Exception as e:
-    print(f"⚠️ Erro nas migrations: {e}")
 
 
 # ==================== MODELOS PYDANTIC ====================
@@ -217,8 +219,7 @@ class IssueResponse(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("🚀 Iniciando HQ Manager v4.0.0...")
-    Base.metadata.create_all(bind=engine)
-    run_migrations()
+    preparar_banco()
     print("✅ Banco pronto!")
     yield
     print("👋 Encerrando HQ Manager...")

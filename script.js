@@ -400,7 +400,7 @@ function createSeriesCard(series) {
         <div class="comic-cover">
             <div class="series-type-overlay">${typeBadge}</div>
             ${series.cover_url
-                ? `<img src="${series.cover_url}" alt="${series.title}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+                ? `<img loading="lazy" decoding="async" src="${series.cover_url}" alt="${series.title}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
                    <div class="comic-cover-placeholder" style="display:none;">📖</div>`
                 : `<div class="comic-cover-placeholder">📖</div>`
             }
