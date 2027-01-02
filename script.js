@@ -572,23 +572,25 @@ function displayIssues(issues) {
     const issuesMap = {};
     issues.forEach(issue => { issuesMap[issue.issue_number] = issue; });
 
-    // Determina o range real: começa no menor número existente no banco
-    // (evita renderizar centenas de fantasmas antes da #957, por exemplo)
-    const issueNumbers = issues.map(i => i.issue_number);
-    const minIssue = issueNumbers.length > 0 ? Math.min(...issueNumbers) : 1;
-    const maxIssue = currentSeries.total_issues || (issueNumbers.length > 0 ? Math.max(...issueNumbers) : 0);
+    const numbers = issues.map(i => i.issue_number);
+    const total   = currentSeries.total_issues || 0;
+    currentSeries.last_number = numbers.length ? Math.max(...numbers) : 0;
 
-    // Se não há edições e total é 0, não renderiza nada
-    if (maxIssue === 0) return;
-
-    for (let i = minIssue; i <= maxIssue; i++) {
-        let issue = issuesMap[i] || {
-            id: null, issue_number: i,
-            is_read: false, is_downloaded: false,
-            series_id: currentSeriesId, date_read: null
-        };
-        issuesList.appendChild(createIssueCard(issue));
+    // Cinzas "fantasmas" só existem quando o total é maior que o nº de registros
+    if (total > issues.length) {
+        const first = numbers.length ? Math.min(...numbers) : 1;
+        const last  = Math.max(total, currentSeries.last_number);
+        for (let i = first; i <= last; i++) {
+            if (!issuesMap[i]) {
+                issuesMap[i] = { id: null, issue_number: i, is_read: false,
+                                 is_downloaded: false, series_id: currentSeriesId, date_read: null };
+            }
+        }
     }
+
+    Object.values(issuesMap)
+        .sort((x, y) => x.issue_number - y.issue_number)
+        .forEach(issue => issuesList.appendChild(createIssueCard(issue)));
 }
 
 function createIssueCard(issue) {
@@ -773,6 +775,10 @@ async function desfazerUltimaAcao() {
                 alert(`Edição #${lastAction.issueNumber} removida`);
                 break;
             case 'increase_total': {
+                if (lastAction.issueId) {
+                    await fetchAPI(`/series/${lastAction.seriesId}/issues/${lastAction.issueId}`, { method: 'DELETE' });
+                    break;
+                }
                 const series = await fetchAPI(`/series/${lastAction.seriesId}`);
                 await fetchAPI(`/series/${lastAction.seriesId}`, {
                     method: 'PUT',
@@ -808,19 +814,16 @@ async function desfazerUltimaAcao() {
 async function aumentarTotalIssues() {
     if (!currentSeriesId || !currentSeries) { alert('Erro: Série não identificada'); return; }
 
-    const novoTotal = currentSeries.total_issues + 1;
+    const proxima = Math.max(currentSeries.last_number || 0, currentSeries.total_issues || 0) + 1;
     if (!confirm(
         `📚 AUMENTAR TOTAL\n\nSérie: ${currentSeries.title}\n` +
-        `Total atual: ${currentSeries.total_issues} → Novo total: ${novoTotal}\n\nConfirmar?`
+        `Adicionar a edição #${proxima}?`
     )) return;
 
     try {
-        const oldTotal = currentSeries.total_issues;
-        await fetchAPI(`/series/${currentSeriesId}`, {
-            method: 'PUT',
-            body: JSON.stringify({ ...currentSeries, total_issues: novoTotal })
-        });
-        addToUndoStack({ type: 'increase_total', seriesId: currentSeriesId, oldTotal, newTotal: novoTotal });
+        const r = await fetchAPI(`/series/${currentSeriesId}/issues/next`, { method: 'POST' });
+        addToUndoStack({ type: 'increase_total', seriesId: currentSeriesId,
+                         issueId: r.issue_id, oldTotal: r.old_total, newTotal: r.new_total });
         await loadSeriesDetail(currentSeriesId);
         await loadSeries();
     } catch (error) {
@@ -834,8 +837,9 @@ function openAddIssueModal() {
     if (!currentSeriesId) { alert('Erro: Série não identificada'); return; }
     const modal = document.getElementById('issue-modal');
     document.getElementById('issue-form').reset();
-    if (currentSeries && currentSeries.downloaded_issues >= 0)
-        document.getElementById('issue_number').value = currentSeries.downloaded_issues + 1;
+    if (currentSeries)
+        document.getElementById('issue_number').value =
+            (currentSeries.last_number || currentSeries.downloaded_issues || 0) + 1;
     modal.classList.add('active');
 }
 
@@ -1091,12 +1095,8 @@ async function marcarComoNaoBaixadaSilencioso(issueId) {
 }
 
 async function marcarComoNaoBaixada(issueId, issueNumber) {
-    if (!confirm(`Marcar edição #${issueNumber} como NÃO baixada?\nIsso vai deletar a edição do sistema.`)) return;
-    try {
-        await fetchAPI(`/series/${currentSeriesId}/issues/${issueId}`, { method: 'DELETE' });
-        loadSeriesDetail(currentSeriesId);
-        loadSeries();
-    } catch { alert('Erro ao marcar edição como não baixada'); }
+    if (!confirm(`Marcar edição #${issueNumber} como NÃO baixada?`)) return;
+    await marcarComoNaoBaixadaSilencioso(issueId);
 }
 
 // ==================== FIELDS SAGA ====================

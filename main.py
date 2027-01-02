@@ -266,8 +266,8 @@ def calculate_status(read_issues: int, total_issues: int) -> str:
 
 def series_to_response(series: SeriesDB, dl: int = None, rd: int = None) -> dict:
     if dl is not None:
-        downloaded_issues = dl if dl > 0 else series.downloaded_issues
-        read_issues       = rd if dl > 0 else series.read_issues
+        downloaded_issues = dl
+        read_issues       = rd
     else:
         downloaded_issues = series.downloaded_issues
         read_issues       = series.read_issues
@@ -295,12 +295,16 @@ def series_to_response(series: SeriesDB, dl: int = None, rd: int = None) -> dict
     }
 
 
+def count_issues(db: Session, series_id: int) -> int:
+    return db.query(func.count(IssueDB.id)).filter(IssueDB.series_id == series_id).scalar() or 0
+
+
 def get_issue_counts(db: Session, series_ids: list) -> dict:
     if not series_ids:
         return {}
     rows = db.query(
         IssueDB.series_id,
-        func.count(IssueDB.id).label('dl'),
+        func.sum(case(((IssueDB.is_downloaded == True) | (IssueDB.is_read == True), 1), else_=0)).label('dl'),
         func.sum(func.cast(IssueDB.is_read, Integer)).label('rd')
     ).filter(IssueDB.series_id.in_(series_ids)).group_by(IssueDB.series_id).all()
     return {r.series_id: (r.dl or 0, r.rd or 0) for r in rows}
@@ -431,7 +435,7 @@ async def list_series(
 
         result = []
         for s in series_list:
-            dl, rd = counts.get(s.id, (0, 0))
+            dl, rd = counts.get(s.id, (None, None))
             d = series_to_response(s, dl=dl, rd=rd)
             if status and d["status"] != status:
                 continue
@@ -471,7 +475,7 @@ async def get_series(series_id: int, db: Session = Depends(get_db)):
         if not series:
             raise HTTPException(status_code=404, detail="Série não encontrada")
         counts = get_issue_counts(db, [series_id])
-        dl, rd = counts.get(series_id, (0, 0))
+        dl, rd = counts.get(series_id, (None, None))
         return series_to_response(series, dl=dl, rd=rd)
     except HTTPException:
         raise
@@ -539,7 +543,7 @@ async def update_series(series_id: int, series: SeriesUpdate, db: Session = Depe
         db.commit()
         db.refresh(db_s)
         counts = get_issue_counts(db, [series_id])
-        dl, rd = counts.get(series_id, (0, 0))
+        dl, rd = counts.get(series_id, (None, None))
         return series_to_response(db_s, dl=dl, rd=rd)
     except HTTPException:
         raise
@@ -591,16 +595,19 @@ async def create_issue(series_id: int, issue: IssueCreate, db: Session = Depends
         if not series:
             raise HTTPException(status_code=404, detail="Série não encontrada")
         now = datetime.now().isoformat()
-        db_issue = IssueDB(
-            series_id=series_id,
-            issue_number=issue.issue_number,
-            title=issue.title,
-            is_read=issue.is_read,
-            is_downloaded=True,
-            date_added=now,
-            date_read=now if issue.is_read else None
-        )
-        db.add(db_issue)
+        db_issue = db.query(IssueDB).filter(
+            IssueDB.series_id == series_id,
+            IssueDB.issue_number == issue.issue_number
+        ).first()
+        if not db_issue:
+            db_issue = IssueDB(series_id=series_id, issue_number=issue.issue_number,
+                               title=issue.title, date_added=now)
+            db.add(db_issue)
+        db_issue.is_read       = issue.is_read
+        db_issue.is_downloaded = True
+        db_issue.date_read     = now if issue.is_read else None
+        db.flush()
+        series.total_issues = max(series.total_issues or 0, count_issues(db, series_id))
         db.commit()
         db.refresh(db_issue)
         return {
@@ -623,6 +630,9 @@ async def bulk_sync_issues(series_id: int, data: BulkIssueCreate, db: Session = 
         if not series:
             raise HTTPException(status_code=404, detail="Série não encontrada")
 
+        first = db.query(func.min(IssueDB.issue_number)).filter(
+            IssueDB.series_id == series_id).scalar() or 1
+
         if data.replace_existing:
             db.query(IssueDB).filter(IssueDB.series_id == series_id).delete()
 
@@ -631,12 +641,12 @@ async def bulk_sync_issues(series_id: int, data: BulkIssueCreate, db: Session = 
             IssueDB(
                 series_id=series_id,
                 issue_number=i,
-                is_read=(i <= data.read_issues),
+                is_read=(i < first + data.read_issues),
                 is_downloaded=True,
                 date_added=now,
-                date_read=now if i <= data.read_issues else None
+                date_read=now if i < first + data.read_issues else None
             )
-            for i in range(1, data.total_issues + 1)
+            for i in range(first, first + data.total_issues)
         ]
         db.bulk_save_objects(new_issues)
         db.commit()
@@ -650,6 +660,31 @@ async def bulk_sync_issues(series_id: int, data: BulkIssueCreate, db: Session = 
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/series/{series_id}/issues/next")
+async def add_next_issue(series_id: int, db: Session = Depends(get_db)):
+    """+1 Total: segue a sequência (ex: depois da #161 vem a #162)."""
+    series = db.query(SeriesDB).filter(SeriesDB.id == series_id).first()
+    if not series:
+        raise HTTPException(status_code=404, detail="Série não encontrada")
+    count = count_issues(db, series_id)
+    last = db.query(func.max(IssueDB.issue_number)).filter(
+        IssueDB.series_id == series_id).scalar() or 0
+    total = series.total_issues or 0
+    new_issue = None
+    if count == 0 or (total > count and total >= last):
+        # série só com o total preenchido: os cinzas já vão de 1 até o total
+        series.total_issues = total + 1
+    else:
+        new_issue = IssueDB(series_id=series_id, issue_number=last + 1, is_read=False,
+                            is_downloaded=False, date_added=datetime.now().isoformat())
+        db.add(new_issue)
+        series.total_issues = count + 1
+    series.date_updated = datetime.now().isoformat()
+    db.commit()
+    return {"issue_id": new_issue.id if new_issue else None,
+            "old_total": total, "new_total": series.total_issues}
 
 
 @app.post("/series/{series_id}/issues/range")
@@ -685,17 +720,11 @@ async def add_issues_by_range(series_id: int, data: RangeIssueCreate, db: Sessio
                 db.add(new_issue)
                 added_count += 1
         
-        # Atualiza total_issues para refletir o maior número de edição existente
-        # Isso garante que o frontend renderize até o número correto
-        max_issue = db.query(func.max(IssueDB.issue_number)).filter(
-            IssueDB.series_id == series_id
-        ).scalar() or 0
-        total_real = db.query(func.count(IssueDB.id)).filter(
-            IssueDB.series_id == series_id
-        ).scalar() or 0
+        # autoflush=False: sem o flush, a contagem não enxerga as edições novas
+        db.flush()
+        total_real = count_issues(db, series_id)
 
-        series.total_issues      = max_issue
-        series.downloaded_issues = total_real
+        series.total_issues      = total_real   # quantidade de HQs, não o último número
         series.date_updated      = datetime.now().isoformat()
 
         db.commit()
@@ -703,7 +732,7 @@ async def add_issues_by_range(series_id: int, data: RangeIssueCreate, db: Sessio
             "message": f"{added_count} edições adicionadas (#{data.start_number} a #{data.end_number})",
             "added_count": added_count,
             "range": f"{data.start_number}-{data.end_number}",
-            "new_total": max_issue
+            "new_total": total_real
         }
     except HTTPException:
         raise
@@ -908,6 +937,9 @@ async def delete_issue(series_id: int, issue_id: int, db: Session = Depends(get_
         ).first()
         if not db_issue:
             raise HTTPException(status_code=404, detail="Edição não encontrada")
+        series = db.query(SeriesDB).filter(SeriesDB.id == series_id).first()
+        if series.total_issues == count_issues(db, series_id):
+            series.total_issues -= 1
         db.delete(db_issue)
         db.commit()
         return {"message": "Edição deletada com sucesso"}
@@ -961,8 +993,11 @@ async def recalculate_all(db: Session = Depends(get_db)):
 
         for series in all_series:
             dl, rd = counts.get(series.id, (0, 0))
-            if dl > 0:
-                if series.downloaded_issues != dl or series.read_issues != rd:
+            count = count_issues(db, series.id)
+            if count > 0:
+                total = max(series.total_issues or 0, count)
+                if (series.downloaded_issues, series.read_issues, series.total_issues) != (dl, rd, total):
+                    series.total_issues      = total
                     series.downloaded_issues = dl
                     series.read_issues       = rd
                     series.date_updated      = datetime.now().isoformat()
@@ -1002,8 +1037,8 @@ async def export_data(db: Session = Depends(get_db)):
         ])
         for s in series_list:
             dl, rd = counts.get(s.id, (0, 0))
-            downloaded = dl if dl > 0 else s.downloaded_issues
-            read       = rd if dl > 0 else s.read_issues
+            downloaded = dl if s.id in counts else s.downloaded_issues
+            read       = rd if s.id in counts else s.read_issues
             writer.writerow([
                 s.id, s.title, s.author or "", s.publisher or "",
                 s.series_type, s.total_issues, downloaded, read,
